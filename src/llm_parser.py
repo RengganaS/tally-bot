@@ -23,6 +23,8 @@ class ParsedFinanceIntent(BaseModel):
         "check_summary",
         "create_account",
         "create_category",
+        "set_budget",
+        "check_budgets",
         "unknown",
     ] = Field(description="The user's primary intent.")
     tx_type: Optional[Literal["expense", "income"]] = Field(
@@ -95,13 +97,14 @@ def parse_message(
         Rules:
         1. Convert Indonesian/casual currency shorthand accurately: '30k' or '30rb' = 30000, '1.5jt' = 1500000.
         2. Match the user's mentioned bank/wallet to the closest name in Available accounts (case-insensitive). If no account is mentioned when logging a transaction, set intent to 'unknown' and ask which account they used in reply_hint.
-        3. Match the transaction to the best category in Available categories (default to 'Other' if unsure).
+        3. When intent is 'record_transaction', match the transaction to the best category in Available categories (default to 'Other' if unsure).
         4. If the user asks how much money they have, what their balance is, or 'cek saldo', set intent to 'check_balance'.
         5. If the message is unrelated chatter or missing an amount, set intent to 'unknown' and explain briefly in reply_hint.
         6. If the user moves money between two of their own accounts (e.g., 'transfer 500k dari Mandiri ke GoPay', 'topup gopay 200rb dari BCA', 'tarik tunai 100k dari Mandiri ke Cash'), set intent to 'record_transfer', put the source account in 'account', and put the receiving account in 'to_account'. If either account is missing, set intent to 'unknown' and ask in reply_hint.
         7. If the user wants to add/create a new account or wallet (e.g., 'tambah akun Dana saldo 100k', 'add account SeaBank'), set intent to 'create_account', put the new name in 'account', infer 'account_type' ('bank', 'ewallet', 'cash', or 'credit'), and put any starting balance in 'amount' (0 if not mentioned). If the user wants to add/create a new category (e.g., 'tambah kategori Coffee', 'add income category Bonus'), set intent to 'create_category', put the new name in 'category', and set 'tx_type' to 'income' or 'expense' (default 'expense').
         8. If the user asks to see recent transactions, transaction history, or mutasi (e.g., 'cek transaksi terakhir', 'show last 10 transactions', 'riwayat pengeluaran'), set intent to 'check_history' and extract any requested count into 'limit' (default 5).
         9. If the user asks for a monthly spending summary, expense report, or category breakdown (e.g., 'ringkasan bulan ini', 'rekap pengeluaran', 'breakdown kategori Oktober', 'rekap bulan lalu'), set intent to 'check_summary' and ALWAYS populate both 'year' and 'month' (1-12) using the Reference Dates above (for 'bulan lalu' / 'last month', use year={last_month_year}, month={last_month}).
+        10. If the user wants to lock/set a monthly budget limit for a category (e.g., 'lock budget Food 1.5jt', 'alokasi dana 500k untuk Entertainment', 'set budget Coffee 300rb'), set intent to 'set_budget', match 'category' to Available categories if it exists (otherwise keep the exact category name the user wrote—do NOT default to 'Other'), and put the limit in 'amount'. If the user asks how much budget they have left (e.g., 'cek budget', 'sisa dana locked', 'check budgets'), set intent to 'check_budgets'.
     """
 
     last_error: Exception | None = None

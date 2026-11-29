@@ -16,6 +16,9 @@ from src.db import (
     pool,
     record_transaction,
     record_transfer,
+    get_all_budgets_status,
+    get_category_budget_status,
+    set_category_budget,
 )
 from src.llm_parser import parse_message
 
@@ -225,6 +228,72 @@ class TallyBot(discord.Client):
                     await message.reply(embed=embed, mention_author=False)
                     return
 
+                if parsed.intent == "set_budget" and parsed.category and parsed.amount and parsed.amount > 0:
+                    status = await asyncio.to_thread(
+                        set_category_budget,
+                        parsed.category,
+                        Decimal(str(parsed.amount)),
+                    )
+                    rem = status["remaining"]
+                    rem_text = (
+                        f"**{format_idr(rem)}** remaining"
+                        if rem >= 0
+                        else f"⚠️ Over by **{format_idr(abs(rem))}**"
+                    )
+                    embed = discord.Embed(
+                        title=f"🔒 Budget Locked — {status['category']}",
+                        description=(
+                            f"Monthly Limit: **{format_idr(status['limit'])}**\n"
+                            f"Spent This Month: **{format_idr(status['spent'])}** ({status['pct_used']:.1f}%)\n"
+                            f"Status: {rem_text}"
+                        ),
+                        color=discord.Color.teal(),
+                    )
+                    await message.reply(embed=embed, mention_author=False)
+                    return
+
+                if parsed.intent == "check_budgets":
+                    budgets = await asyncio.to_thread(get_all_budgets_status)
+                    if not budgets:
+                        await message.reply(
+                            "🔓 No category budgets locked yet. Try: `lock budget Food 1.5jt`",
+                            mention_author=False,
+                        )
+                        return
+
+                    balances = await asyncio.to_thread(get_all_balances)
+                    total_cash = sum(
+                        (row["balance"] for row in balances if row["account_type"] != "credit"),
+                        Decimal("0"),
+                    )
+                    total_locked = sum((b["limit"] for b in budgets), Decimal("0"))
+                    unallocated = total_cash - total_locked
+
+                    lines: list[str] = []
+                    for b in budgets:
+                        clamped_pct = min(b["pct_used"], 100.0)
+                        bar = render_bar(clamped_pct)
+                        if b["remaining"] >= 0:
+                            status_str = f"**{format_idr(b['remaining'])} left**"
+                        else:
+                            status_str = f"⚠️ **Over by {format_idr(abs(b['remaining']))}**"
+
+                        lines.append(
+                            f"**{b['category']}** — {status_str}\n"
+                            f"`{bar}` {b['pct_used']:.1f}% ({format_idr(b['spent'])} / {format_idr(b['limit'])})"
+                        )
+
+                    embed = discord.Embed(
+                        title="🔒 Locked Category Budgets (This Month)",
+                        description="\n\n".join(lines),
+                        color=discord.Color.blurple(),
+                    )
+                    embed.set_footer(
+                        text=f"Total Locked: {format_idr(total_locked)} | Unallocated Free Balance: {format_idr(unallocated)}"
+                    )
+                    await message.reply(embed=embed, mention_author=False)
+                    return
+
                 if parsed.intent == "create_account" and parsed.account:
                     initial_bal = (
                         Decimal(str(parsed.amount))
@@ -361,6 +430,28 @@ class TallyBot(discord.Client):
                     embed.set_footer(
                         text=f"New {result['account']} Balance: {format_idr(result['new_balance'])}"
                     )
+
+                    if not is_income:
+                        budget_status = await asyncio.to_thread(
+                            get_category_budget_status, result["category"]
+                        )
+                        if budget_status:
+                            rem = budget_status["remaining"]
+                            if rem >= 0:
+                                b_text = (
+                                    f"**{format_idr(rem)}** left of {format_idr(budget_status['limit'])} "
+                                    f"({budget_status['pct_used']:.1f}% used)"
+                                )
+                            else:
+                                b_text = (
+                                    f"⚠️ Exceeded {format_idr(budget_status['limit'])} limit by "
+                                    f"**{format_idr(abs(rem))}**"
+                                )
+                            embed.add_field(
+                                name=f"🔒 {result['category']} Budget",
+                                value=b_text,
+                                inline=False,
+                            )
 
                     view = UndoTransactionView(result["transaction_id"])
                     await message.reply(embed=embed, view=view, mention_author=False)

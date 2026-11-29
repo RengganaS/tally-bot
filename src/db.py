@@ -380,3 +380,137 @@ def get_monthly_summary(year: int, month: int) -> dict[str, Any]:
                 "net": totals["income"] - totals["expense"],
                 "breakdown": breakdown,
             }
+
+def set_category_budget(category_name: str, monthly_limit: Decimal) -> dict[str, Any]:
+    """Lock or update a monthly spending limit, ensuring total locked budgets never exceed total net balance."""
+    if monthly_limit <= 0:
+        raise ValueError("Budget limit must be greater than 0.")
+
+    with pool.connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, name, type FROM categories WHERE LOWER(name) = LOWER(%s);",
+                    (category_name.strip(),),
+                )
+                cat = cur.fetchone()
+                if not cat:
+                    raise ValueError(
+                        f"Unknown category: '{category_name}'. Create it first with 'tambah kategori {category_name}'."
+                    )
+                if cat["type"] != "expense":
+                    raise ValueError(
+                        f"Category '{cat['name']}' is an income category and cannot have a spending budget."
+                    )
+
+                # 1. Calculate total real money across all accounts (excluding credit debt)
+                cur.execute(
+                    "SELECT COALESCE(SUM(balance), 0) AS total_cash FROM accounts WHERE account_type != 'credit';"
+                )
+                total_cash_row = cur.fetchone()
+                total_cash: Decimal = total_cash_row["total_cash"] if total_cash_row else Decimal("0")
+
+                # 2. Sum all OTHER locked budgets (excluding this category in case we are updating it)
+                cur.execute(
+                    "SELECT COALESCE(SUM(monthly_limit), 0) AS other_locked FROM category_budgets WHERE category_id != %s;",
+                    (cat["id"],),
+                )
+                other_row = cur.fetchone()
+                other_locked: Decimal = other_row["other_locked"] if other_row else Decimal("0")
+
+                available_to_lock = total_cash - other_locked
+                if monthly_limit > available_to_lock:
+                    raise ValueError(
+                        f"Insufficient unallocated balance! "
+                        f"Total balance: Rp {total_cash:,.0f} | Already locked in other categories: Rp {other_locked:,.0f} | "
+                        f"Available to lock: Rp {max(Decimal('0'), available_to_lock):,.0f} (requested: Rp {monthly_limit:,.0f})."
+                    )
+
+                cur.execute(
+                    """
+                    INSERT INTO category_budgets (category_id, monthly_limit, updated_at)
+                    VALUES (%s, %s, NOW())
+                    ON CONFLICT (category_id)
+                    DO UPDATE SET monthly_limit = EXCLUDED.monthly_limit, updated_at = NOW();
+                    """,
+                    (cat["id"], monthly_limit),
+                )
+                canonical_name = cat["name"]
+
+    status = get_category_budget_status(canonical_name)
+    assert status is not None
+    return status
+
+
+def get_category_budget_status(category_name: str) -> dict[str, Any] | None:
+    """Return spent, limit, and remaining balance for a budgeted category in the current WIB month."""
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT c.name AS category,
+                       cb.monthly_limit,
+                       COALESCE((
+                           SELECT SUM(t.amount)
+                           FROM transactions t
+                           WHERE t.category_id = c.id
+                             AND t.type = 'expense'
+                             AND DATE_TRUNC('month', t.created_at AT TIME ZONE 'Asia/Jakarta')
+                                 = DATE_TRUNC('month', NOW() AT TIME ZONE 'Asia/Jakarta')
+                       ), 0) AS spent
+                FROM category_budgets cb
+                JOIN categories c ON cb.category_id = c.id
+                WHERE LOWER(c.name) = LOWER(%s);
+                """,
+                (category_name.strip(),),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+
+            remaining = row["monthly_limit"] - row["spent"]
+            pct_used = float((row["spent"] / row["monthly_limit"]) * 100)
+            return {
+                "category": row["category"],
+                "limit": row["monthly_limit"],
+                "spent": row["spent"],
+                "remaining": remaining,
+                "pct_used": pct_used,
+            }
+
+
+def get_all_budgets_status() -> list[dict[str, Any]]:
+    """Return current WIB month budget status for all locked categories."""
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT c.name AS category,
+                       cb.monthly_limit,
+                       COALESCE((
+                           SELECT SUM(t.amount)
+                           FROM transactions t
+                           WHERE t.category_id = c.id
+                             AND t.type = 'expense'
+                             AND DATE_TRUNC('month', t.created_at AT TIME ZONE 'Asia/Jakarta')
+                                 = DATE_TRUNC('month', NOW() AT TIME ZONE 'Asia/Jakarta')
+                       ), 0) AS spent
+                FROM category_budgets cb
+                JOIN categories c ON cb.category_id = c.id
+                ORDER BY c.name;
+                """
+            )
+            results: list[dict[str, Any]] = []
+            for row in cur.fetchall():
+                remaining = row["monthly_limit"] - row["spent"]
+                pct_used = float((row["spent"] / row["monthly_limit"]) * 100)
+                results.append(
+                    {
+                        "category": row["category"],
+                        "limit": row["monthly_limit"],
+                        "spent": row["spent"],
+                        "remaining": remaining,
+                        "pct_used": pct_used,
+                    }
+                )
+            return results
