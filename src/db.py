@@ -47,13 +47,22 @@ def record_transaction(
         with conn.transaction():
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT id, name, balance FROM accounts WHERE LOWER(name) = LOWER(%s);",
+                    "SELECT id, name, account_type, balance FROM accounts WHERE LOWER(name) = LOWER(%s);",
                     (account_name,),
                 )
                 account = cur.fetchone()
                 if not account:
                     raise ValueError(f"Unknown account: '{account_name}'")
 
+                delta = amount if tx_type == "income" else -amount
+                new_balance = account["balance"] + delta
+
+                if tx_type == "expense" and account["account_type"] != "credit" and new_balance < 0:
+                    raise ValueError(
+                        f"Insufficient balance in '{account['name']}'. "
+                        f"Current: Rp {account['balance']:,.0f}, needed: Rp {amount:,.0f}."
+                    )
+                
                 cur.execute(
                     "SELECT id, name FROM categories WHERE LOWER(name) = LOWER(%s);",
                     (category_name,),
@@ -203,12 +212,18 @@ def record_transfer(
         with conn.transaction():
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT id, name, balance FROM accounts WHERE LOWER(name) = LOWER(%s);",
+                    "SELECT id, name, account_type, balance FROM accounts WHERE LOWER(name) = LOWER(%s);",
                     (from_account_name,),
                 )
                 src = cur.fetchone()
                 if not src:
                     raise ValueError(f"Unknown source account: '{from_account_name}'")
+
+                if src["account_type"] != "credit" and src["balance"] < amount:
+                    raise ValueError(
+                        f"Insufficient balance in '{src['name']}'. "
+                        f"Current: Rp {src['balance']:,.0f}, needed: Rp {amount:,.0f}."
+                    )
 
                 cur.execute(
                     "SELECT id, name, balance FROM accounts WHERE LOWER(name) = LOWER(%s);",
