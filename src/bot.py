@@ -19,6 +19,7 @@ from src.db import (
     get_all_budgets_status,
     get_category_budget_status,
     set_category_budget,
+    create_category_and_reassign,
 )
 from src.llm_parser import parse_message
 
@@ -26,10 +27,68 @@ def format_idr(amount: Decimal) -> str:
     return f"Rp {amount:,.0f}".replace(",", ".")
 
 class UndoTransactionView(discord.ui.View):
-    def __init__(self, transaction_id: int):
+    def __init__(
+            self, 
+            transaction_id: int,
+            suggested_category: str | None = None,
+            tx_type: str = "expense",
+    ):
         super().__init__(timeout=300)
         self.transaction_id = transaction_id
+        self.suggested_category = suggested_category
+        self.tx_type = tx_type
 
+        if suggested_category:
+            move_btn = discord.ui.Button(
+                label=f"Move to '{suggested_category}'",
+                style=discord.ButtonStyle.primary,
+                emoji="➕",
+            )
+            move_btn.callback = self.move_category_callback
+            self.add_item(move_btn)
+
+    async def move_category_callback(self, interaction: discord.Interaction):
+        if interaction.user.id != ALLOWED_USER_ID:
+            await interaction.response.send_message(
+                "You are not authorized to modify this transaction.", ephemeral=True
+            )
+            return
+
+        assert self.suggested_category is not None
+        updated = await asyncio.to_thread(
+            create_category_and_reassign,
+            self.transaction_id,
+            self.suggested_category,
+            self.tx_type,
+        )
+
+        for item in self.children:
+            if isinstance(item, discord.ui.Button) and item.label and item.label.startswith("Move to "):
+                item.disabled = True
+
+        if not updated:
+            await interaction.response.edit_message(
+                content="⚠️ Transaction was already undone or not found.", view=self
+            )
+            return
+
+        embed = interaction.message.embeds[0].copy() if interaction.message and interaction.message.embeds else None
+        if embed:
+            for idx, field in enumerate(embed.fields):
+                if field.name == "Category":
+                    embed.set_field_at(
+                        idx,
+                        name="Category",
+                        value=f"{updated['category']} *(created)*",
+                        inline=True,
+                    )
+                    break
+            await interaction.response.edit_message(embed=embed, view=self)
+        else:
+            await interaction.response.edit_message(
+                content=f"✅ Moved to **{updated['category']}**.", view=self
+            )
+    
     @discord.ui.button(label="Undo", style=discord.ButtonStyle.secondary, emoji="↩️")
     async def undo_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -453,9 +512,24 @@ class TallyBot(discord.Client):
                                 inline=False,
                             )
 
-                    view = UndoTransactionView(result["transaction_id"])
+                    suggested = None
+                    if (
+                        result["category"].lower() == "other"
+                        and parsed.suggested_category
+                        and parsed.suggested_category.strip().lower() != "other"
+                        and parsed.suggested_category.strip().lower()
+                        not in {c.lower() for c in categories}
+                    ):
+                        suggested = parsed.suggested_category.strip()
+
+                    view = UndoTransactionView(
+                        result["transaction_id"],
+                        suggested_category=suggested,
+                        tx_type=result["type"],
+                    )
                     await message.reply(embed=embed, view=view, mention_author=False)
                     return
+
 
                 hint = (
                     parsed.reply_hint

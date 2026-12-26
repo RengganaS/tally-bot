@@ -51,6 +51,15 @@ class ParsedFinanceIntent(BaseModel):
         default=None,
         description="Matched category name from Available categories, or new category name when intent is 'create_category'.",
     )
+    suggested_category: Optional[str] = Field(
+        default=None,
+        description=(
+            "When intent is 'record_transaction' and no existing category fits so 'category' falls back to 'Other', "
+            "suggest a single BROAD, reusable 1-2 word category name(e.g., 'Personal Care' for soap/shampoo, "
+            "'Health' for medicine, 'Education' for books/course-NOT 'soap'). "
+            "Leave null whenever an existing category already fits reasonably well."
+        ),
+    )
     note: Optional[str] = Field(
         default=None,
         description="Short clean description (e.g., 'Lunch', 'Topup GoPay', 'ATM withdrawal').",
@@ -97,7 +106,7 @@ def parse_message(
         Rules:
         1. Convert Indonesian/casual currency shorthand accurately: '30k' or '30rb' = 30000, '1.5jt' = 1500000.
         2. Match the user's mentioned bank/wallet to the closest name in Available accounts (case-insensitive). If no account is mentioned when logging a transaction, set intent to 'unknown' and ask which account they used in reply_hint.
-        3. When intent is 'record_transaction', match the transaction to the best category in Available categories (default to 'Other' if unsure).
+        3. When intent is 'record_transaction', match the transaction to the best fitting category in Available categories and leave 'suggested_category' null. Only if NO existing category fits reasonably well, set 'category' to 'Other' and populate 'suggested_category' with a broad, reusable 1-2 word category name (e.g., 'Personal Care' for soap, 'Health' for medicine)—never a specific item name.
         4. If the user asks how much money they have, what their balance is, or 'cek saldo', set intent to 'check_balance'.
         5. If the message is unrelated chatter or missing an amount, set intent to 'unknown' and explain briefly in reply_hint.
         6. If the user moves money between two of their own accounts (e.g., 'transfer 500k dari Mandiri ke GoPay', 'topup gopay 200rb dari BCA', 'tarik tunai 100k dari Mandiri ke Cash'), set intent to 'record_transfer', put the source account in 'account', and put the receiving account in 'to_account'. If either account is missing, set intent to 'unknown' and ask in reply_hint.

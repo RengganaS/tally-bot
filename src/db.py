@@ -335,6 +335,51 @@ def create_category(
                 assert cat is not None
                 return cat
 
+def create_category_and_reassign(
+        transaction_id: int,
+        category_name: str,
+        category_type: str = "expense",
+) -> dict[str, Any] | None:
+    """Create category if missing and reassign an existing transaction to it."""
+    clean_name = category_name.strip()
+    clean_type = category_type.strip().lower()
+    if clean_type not in VALID_CATEGORY_TYPES:
+        clean_type = "expense"
+
+    with pool.connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, type FROM transactions WHERE id = %s;",
+                    (transaction_id,),
+                )
+                tx = cur.fetchone()
+                if not tx:
+                    return None
+
+                cur.execute(
+                    "SELECT id, name FROM categories WHERE LOWER(name) = LOWER(%s);",
+                    (clean_name,),
+                )
+                cat = cur.fetchone()
+                if not cat:
+                    cur.execute(
+                        """
+                        INSERT INTO categories (name, type)
+                        VALUES (%s, %s)
+                        RETURNING id, name;
+                        """,
+                        (clean_name, clean_type),
+                    )
+                    cat = cur.fetchone()
+                    assert cat is not None
+
+                cur.execute(
+                    "UPDATE transactions SET category_id = %s WHERE id = %s;",
+                    (cat["id"], transaction_id),
+                )
+                return {"transaction_id": transaction_id, "category": cat["name"]}
+
 def get_monthly_summary(year: int, month: int) -> dict[str, Any]:
     """Return total income, total expense, net cashflow, and category breakdown for a WIB calendar month."""
     with pool.connection() as conn:
